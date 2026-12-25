@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import _credential_output, denylist, gh, secret_path, tmux
+from . import _credential_output, denylist, gh, git, secret_path, tmux
 
 __all__ = ["ALLOW", "Decision", "Rule", "check", "register_rule"]
 
@@ -71,7 +71,7 @@ def register_rule(name: str, rule: Rule) -> None:
 
 
 def _denylist_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
-    reason = denylist.detect(command)
+    reason = denylist.detect(command, cwd, env)
     return Decision("deny", reason, denylist.RULE) if reason else None
 
 
@@ -94,6 +94,13 @@ def _tmux_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | No
     return Decision("deny", reason, tmux.RULE) if reason else None
 
 
+def _git_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
+    if "git" not in command.translate(str.maketrans("", "", "'\"\\\n")):
+        return None
+    found = git.detect(command, cwd.resolve(), env=env)
+    return Decision("deny", found[1], found[0]) if found else None
+
+
 def _gh_rule(command: str, cwd: Path, env: Mapping[str, str]) -> Decision | None:
     reason = gh.evaluate(command)
     return Decision("deny", reason, "gh-body-quoting") if reason else None
@@ -103,6 +110,7 @@ register_rule("shell-denylist", _denylist_rule)
 register_rule("credential-output", _credential_output_rule)
 register_rule("secret-path", _secret_path_rule)
 register_rule("tmux-server", _tmux_rule)
+register_rule("git-safety", _git_rule)
 register_rule("gh-quoting", _gh_rule)
 
 

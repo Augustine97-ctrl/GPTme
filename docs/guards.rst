@@ -5,7 +5,7 @@ Command Guards
 
 ``gptme.guards`` judges a shell command before it runs, for gptme and for other
 agent harnesses. The rules catch common mistakes. They are **not a sandbox**:
-tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
+git, tmux or gh hidden behind ``bash -c``, ``eval`` or an alias is out of scope.
 
 Rules
 -----
@@ -20,10 +20,31 @@ Rules
      - ``tmux kill-server`` without ``-L``/``-S`` (or with one that still reaches
        your server), and ``pkill``/``killall`` of tmux. ``TMUX_TMPDIR`` does not
        help, because ``$TMUX`` takes precedence over it.
+   * - ``shell-denylist``
+     - Destructive commands, and broad staging: ``git add -A``/``-u``/``.`` and
+       ``git commit -a``. Broad staging is allowed in a repository without
+       commits, and in one with ``git config safety.allowBroadStaging true``. In
+       a shared checkout ``git-shared-checkout`` still refuses it.
+   * - ``git-shared-checkout``
+     - Whole-tree operations (``stash``, ``reset``, ``reset --hard``,
+       ``clean -f``, ``checkout .``, ...) in repos with
+       ``git config safety.sharedCheckout true``.
+   * - ``git-shared-stash``
+     - Writes to the stash stack in a repo with linked worktrees.
+   * - ``git-unverifiable``
+     - Guarded git commands whose target directory or syntax cannot be determined.
+       A prefix ``GIT_DIR=/path git ...`` and ``git --git-dir=/path`` are
+       followed.
    * - ``gh-body-quoting``
      - ``gh`` commands whose text the shell would expand, and ``gh`` commands
        using redirections, substitutions or wrappers. Use single quotes or
        ``--body-file``.
+
+The git rules catch accidental commands in their usual spellings. They are not a
+sandbox: git run through ``bash -c``, ``eval``, a variable command name
+(``$g reset``) or ``$'...'`` quoting is not recognised. A path held in a
+variable (``git checkout -- "$f"``) is treated as one path, not the whole tree.
+Neither ``export GIT_DIR=...`` nor ``env -S`` is modelled.
 
 Inside gptme
 ------------
