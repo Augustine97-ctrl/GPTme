@@ -1,3 +1,4 @@
+import { observe } from '@legendapp/state';
 import { ApiClientError, type IApiClient, type ElicitationResponse } from '@/utils/api';
 import {
   addPendingSteer,
@@ -34,6 +35,51 @@ export function ownDeliveredSteer(
   conversation$?.pendingGenerationPrompt.set(undefined);
 }
 
+/**
+ * The answer to a steering message was lost, so the server may have it.
+ * `delivered` settles once the message shows up in the conversation, if it does.
+ */
+export class SteerUnconfirmedError extends Error {
+  constructor(
+    cause: unknown,
+    readonly delivered: Promise<void>
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'SteerUnconfirmedError';
+  }
+}
+
+/** The last unconfirmed steer of each conversation: the same text sent again is that message. */
+const unconfirmedSteers = new Map<string, { text: string; id: string; forget: () => void }>();
+
+/** After this, a message with the same text is taken for a new one. */
+const UNCONFIRMED_STEER_MS = 30 * 60_000;
+
+function watchUnconfirmedSteer(
+  conversationId: string,
+  text: string,
+  id: string,
+  arrived: () => boolean
+): Promise<void> {
+  unconfirmedSteers.get(conversationId)?.forget();
+  return new Promise((resolve) => {
+    let dispose = () => {};
+    const forget = () => {
+      clearTimeout(timer);
+      dispose();
+      unconfirmedSteers.delete(conversationId);
+    };
+    const timer = setTimeout(forget, UNCONFIRMED_STEER_MS);
+    unconfirmedSteers.set(conversationId, { text, id, forget });
+    dispose = observe((event) => {
+      if (!arrived()) return;
+      event.cancel = true; // It may have arrived before the request failed.
+      forget();
+      resolve();
+    });
+  });
+}
+
 /** Mid-turn actions capture the client and conversation that own the request. */
 export function conversationTurnActions(api: IApiClient, conversationId: string) {
   const conversation$ = conversations$.get(conversationId);
@@ -42,8 +88,18 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
   const steerMessage = async (message: string): Promise<boolean> => {
     // Added first: message_added can arrive before the POST response.
     addPendingSteer(conversationId, message);
+    const earlier = unconfirmedSteers.get(conversationId);
+    const again = earlier?.text === message ? earlier : undefined;
+    const id = again?.id ?? crypto.randomUUID();
+    // The server stores the message trimmed. A deleted conversation has no log.
+    const copies = () =>
+      conversation$?.data.log
+        .get()
+        ?.filter((row) => row.role === 'user' && row.content.trim() === message.trim()).length ?? 0;
+    const before = copies();
     try {
-      await api.steerConversation(conversationId, message);
+      await api.steerConversation(conversationId, message, id);
+      again?.forget();
       return true;
     } catch (error) {
       removePendingSteer(conversationId, message);
@@ -52,9 +108,11 @@ export function conversationTurnActions(api: IApiClient, conversationId: string)
         ApiClientError.isApiError(error) &&
         [400, 401, 403, 404, 405, 409].includes(error.status ?? 0)
       ) {
+        again?.forget();
         return false;
       }
-      throw error;
+      const delivered = watchUnconfirmedSteer(conversationId, message, id, () => copies() > before);
+      throw new SteerUnconfirmedError(error, delivered);
     }
   };
 
